@@ -258,7 +258,9 @@ def find_game_starts(video, rounds, progress=None):
                     break
         if loading_tpls:
             prev_end = rounds[i - 1][1] if i > 0 else 0.0
-            for dt in range(8, 0, -1):                   # 시작 전 8~1초 (이전 라운드와 겹치지 않게)
+            # 게임 진행 순서: 로딩화면 → 캐릭터 인트로(수 초~15초) → ROUND 1 표시.
+            # 인트로가 로딩과 라운드 시작 사이에 끼므로 시작 전 26초까지 넓게(2초 간격) 탐색.
+            for dt in range(26, 2, -2):
                 t = start - dt
                 if t <= prev_end:
                     continue
