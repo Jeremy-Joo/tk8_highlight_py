@@ -2,5 +2,19 @@
   "_설명": "my_characters: 내가 사용하는 캐릭터 영문명 목록 — 내 쪽 판별의 주 수단. my_nickname/my_user_id: 선택 옵션(미러전이나 캐릭터로 판별 안 될 때 화면 플레이어 표시와 OCR 대조). 예: \"my_characters\": [\"LAW\", \"JIN\"], \"my_nickname\": \"JERRY\"",
   "my_characters": [],
   "my_nickname": "",
-  "my_user_id": ""
+  "my_user_id": "",
+  "recorder": {
+    "monitor": 1,
+    "fps": 5,
+    "record_hotkey": [
+      "alt",
+      "f9"
+    ],
+    "process_name": "Polaris-Win64-Shipping.exe",
+    "start_confirm_frames": 2,
+    "idle_stop_min": 15,
+    "video_dir": "%USERPROFILE%\\Videos\\TEKKEN 8",
+    "auto_split": true,
+    "cooldown_sec": 30
+  }
 }
