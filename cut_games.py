@@ -23,7 +23,7 @@ import detect
 import detect_hud
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_GAP = 45.0
+DEFAULT_GAP = 35.0    # 라운드 간격(10~15초)과 게임 간격(30초+) 사이의 잠정값 — 실영상으로 튜닝
 
 
 def detect_rounds(video, threshold):
@@ -73,7 +73,20 @@ def main():
     for i, g in enumerate(games, 1):
         s, e = g[0][0], g[-1][1]
         intervals.append((s, e))
-        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드)")
+        mark = ""
+        if len(g) >= 6:
+            mark = "  ⚠ 라운드가 너무 많음 — 게임 여러 판이 붙었을 수 있음"
+        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드){mark}")
+
+    # 묶음 품질 자가진단 — 예상 게임 수와 다르면 gap 조정 힌트
+    many = sum(1 for g in games if len(g) >= 6)
+    single = sum(1 for g in games if len(g) == 1)
+    if many:
+        print(f"[힌트] 6라운드 이상인 게임이 {many}개 있습니다. 리매치가 빨라 게임이 붙은 것 같으면"
+              f" --gap {gap - 10:.0f} 처럼 낮춰서 다시 시도해보세요.")
+    if single > len(games) / 3:
+        print(f"[힌트] 1라운드짜리 게임이 {single}개로 많습니다. 라운드가 게임으로 쪼개진 것 같으면"
+              f" --gap {gap + 10:.0f} 처럼 올려서 다시 시도해보세요.")
 
     report = os.path.join(BASE_DIR, "games.json")
     with open(report, "w", encoding="utf-8") as f:
