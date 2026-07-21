@@ -30,24 +30,33 @@ SAMPLE_INTERVAL = 0.5   # 초 단위 검사 간격
 DEBOUNCE = 2            # 상태 전환에 필요한 연속 샘플 수 (0.5s × 2 = 1초 지속 시 인정)
 MIN_ROUND_LEN = 10.0    # 이보다 짧은 구간은 라운드로 안 침(초)
 
-# 철권8 HUD 배치 기준 잠정 좌표 (x1, y1, x2, y2 — 화면 비율 0~1)
+# 철권8 HUD 좌표 — Steam 공식 1080p 대전 스크린샷 3장 실측 보정(2026-07-21)
+# 판별은 '윤곽선(edge) 밀도': HUD의 UI 테두리·글자는 네 영역 모두에서 edge가 높고,
+# 일반 연출/배경 장면은 네 영역이 동시에 높은 경우가 없음. (색 기반은 저체력 바에서 실패)
 DEFAULT_CONFIG = {
     "_설명": "화면 비율(0~1) 기준 영역. --debug로 프레임 확인하며 보정할 것.",
-    "left_bar":  [0.05, 0.045, 0.44, 0.085],
-    "right_bar": [0.56, 0.045, 0.95, 0.085],
-    "timer":     [0.46, 0.030, 0.54, 0.100],
-    "bar_min_fill": 0.15,     # 체력바 영역에서 '선명한 픽셀' 비율 최소값
-    "timer_min_fill": 0.05,   # 타이머 영역에서 '밝은 픽셀' 비율 최소값
+    "version": 2,
+    "left_bar":  [0.10, 0.060, 0.45, 0.100],
+    "right_bar": [0.55, 0.060, 0.90, 0.100],
+    "timer":     [0.465, 0.040, 0.535, 0.105],
+    "left_name": [0.03, 0.098, 0.20, 0.135],
+    "bar_edge_min": 0.085,    # 실측: HUD 최소 0.107 vs 비HUD 최대 0.066
+    "name_edge_min": 0.07,    # 실측: HUD 최소 0.108 vs 비HUD 최대 0.045
+    "timer_edge_min": 0.09,   # 실측: HUD 최소 0.121
+    "bar_vivid_min": 0.30,    # 두 바 중 한쪽은 색이 살아있어야 함(무채색 메뉴 오탐 방지)
 }
 
 
 def load_hud_config():
-    if not os.path.exists(HUD_CONFIG):
-        with open(HUD_CONFIG, "w", encoding="utf-8") as f:
-            json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
-        print(f"[i] 잠정 좌표로 {os.path.basename(HUD_CONFIG)} 생성 — 실영상 확인 후 보정 필요")
-    with open(HUD_CONFIG, encoding="utf-8") as f:
-        return json.load(f)
+    if os.path.exists(HUD_CONFIG):
+        with open(HUD_CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if cfg.get("version") == DEFAULT_CONFIG["version"]:
+            return cfg
+        print("[i] 구버전 hud_config.json — 새 기본값으로 갱신합니다")
+    with open(HUD_CONFIG, "w", encoding="utf-8") as f:
+        json.dump(DEFAULT_CONFIG, f, ensure_ascii=False, indent=2)
+    return dict(DEFAULT_CONFIG)
 
 
 def crop_rel(frame, rect):
@@ -57,30 +66,33 @@ def crop_rel(frame, rect):
 
 
 def vivid_ratio(region_bgr):
-    """선명한(채도 높거나 밝은) 픽셀 비율 — 체력바는 배경 영상보다 눈에 띄게 그려짐."""
+    """선명한(채도 높거나 밝은) 픽셀 비율."""
     hsv = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2HSV)
     s, v = hsv[:, :, 1], hsv[:, :, 2]
     mask = ((s > 60) & (v > 80)) | (v > 170)
     return float(np.count_nonzero(mask)) / mask.size
 
 
-def bright_ratio(region_bgr):
-    """밝은 픽셀 비율 — 타이머 숫자는 밝은 색."""
+def edge_ratio(region_bgr):
+    """윤곽선 픽셀 비율 — HUD의 테두리·눈금·글자가 만드는 고대비 경계."""
     gray = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
-    return float(np.count_nonzero(gray > 170)) / gray.size
+    edges = cv2.Canny(gray, 80, 160)
+    return float(np.count_nonzero(edges)) / edges.size
 
 
 def is_in_round(frame, cfg):
-    lb = vivid_ratio(crop_rel(frame, cfg["left_bar"]))
-    rb = vivid_ratio(crop_rel(frame, cfg["right_bar"]))
-    tm = bright_ratio(crop_rel(frame, cfg["timer"]))
-    return lb >= cfg["bar_min_fill"] and rb >= cfg["bar_min_fill"] and tm >= cfg["timer_min_fill"]
+    lb, rb = crop_rel(frame, cfg["left_bar"]), crop_rel(frame, cfg["right_bar"])
+    return (edge_ratio(lb) >= cfg["bar_edge_min"]
+            and edge_ratio(rb) >= cfg["bar_edge_min"]
+            and edge_ratio(crop_rel(frame, cfg["left_name"])) >= cfg["name_edge_min"]
+            and edge_ratio(crop_rel(frame, cfg["timer"])) >= cfg["timer_edge_min"]
+            and max(vivid_ratio(lb), vivid_ratio(rb)) >= cfg["bar_vivid_min"])
 
 
 def draw_debug(frame, cfg, sec, in_round):
     h, w = frame.shape[:2]
     out = frame.copy()
-    for name in ("left_bar", "right_bar", "timer"):
+    for name in ("left_bar", "right_bar", "timer", "left_name"):
         x1, y1, x2, y2 = cfg[name]
         cv2.rectangle(out, (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h)),
                       (0, 255, 0) if in_round else (0, 0, 255), 2)

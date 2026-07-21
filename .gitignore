@@ -6,3 +6,4 @@ rounds.json
 __pycache__/
 debug/
 games.json
+ref_ss/
