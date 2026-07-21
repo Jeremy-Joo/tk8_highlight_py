@@ -112,7 +112,7 @@ def pair_rounds(events, duration):
     return rounds
 
 
-def cut_clips(video, rounds, duration):
+def cut_clips(video, rounds, duration, label="round"):
     os.makedirs(CLIP_DIR, exist_ok=True)
     base = os.path.splitext(os.path.basename(video))[0]
     exe = ffmpeg_exe()
@@ -120,7 +120,7 @@ def cut_clips(video, rounds, duration):
     for i, (s, e) in enumerate(rounds, 1):
         start = max(0, s - PAD_BEFORE)
         end = min(duration, e + PAD_AFTER)
-        out = os.path.join(CLIP_DIR, f"{base}_round{i:02d}.mp4")
+        out = os.path.join(CLIP_DIR, f"{base}_{label}{i:02d}.mp4")
         cmd = [exe, "-y", "-loglevel", "error", "-ss", f"{start:.1f}", "-to", f"{end:.1f}",
                "-i", video, "-c", "copy", out]
         subprocess.run(cmd, check=True)

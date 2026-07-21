@@ -5,3 +5,4 @@ rounds.json
 *.mkv
 __pycache__/
 debug/
+games.json
