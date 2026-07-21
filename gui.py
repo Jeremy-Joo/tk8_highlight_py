@@ -68,11 +68,11 @@ def main():
     open_btn.pack(side="left", padx=4)
 
     # ----- 결과 표
-    cols = ("번호", "시작", "끝", "길이", "라운드", "비고")
+    cols = ("번호", "시작", "끝", "길이", "라운드", "캐릭터", "비고")
     tree = ttk.Treeview(root, columns=cols, show="headings")
     scroll = ttk.Scrollbar(root, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=scroll.set)
-    for c, w in zip(cols, (50, 90, 90, 80, 60, 340)):
+    for c, w in zip(cols, (45, 85, 85, 70, 55, 160, 240)):
         tree.heading(c, text=c)
         tree.column(c, width=w, anchor="w")
     tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=6)
@@ -109,21 +109,28 @@ def main():
 
     def fill_tree(result):
         tree.delete(*tree.get_children())
-        mode, rounds, games, duration = result
+        mode, rounds, games, duration, game_starts, names = result
         state["duration"] = duration
+        state["suffixes"] = None
         if mode == "game":
             state["label"] = "game"
-            state["intervals"] = [(g[0][0], g[-1][1]) for g in games]
+            intervals, suffixes = [], []
             for i, g in enumerate(games, 1):
-                s, e = g[0][0], g[-1][1]
+                s = game_starts[i - 1] if game_starts and game_starts[i - 1] is not None else g[0][0]
+                e = g[-1][1]
+                intervals.append((s, e))
+                cl, cr = names[i - 1] if names else (None, None)
+                chars = f"{cl or '?'} vs {cr or '?'}" if (cl or cr) else ""
+                suffixes.append(f"{cl}_vs_{cr}" if cl and cr else None)
                 note = "⚠ 게임 여러 판이 붙었을 수 있음 (간격을 낮춰보세요)" if len(g) >= 6 else ""
-                tree.insert("", "end", values=(i, fmt_ts(s), fmt_ts(e), f"{e - s:.0f}초", len(g), note))
+                tree.insert("", "end", values=(i, fmt_ts(s), fmt_ts(e), f"{e - s:.0f}초", len(g), chars, note))
+            state["intervals"], state["suffixes"] = intervals, suffixes
             status_var.set(f"게임 {len(games)}개 감지 (라운드 {len(rounds)}개) — 목록 확인 후 [클립 자르기]")
         else:
             state["label"] = "round"
             state["intervals"] = rounds
             for i, (s, e) in enumerate(rounds, 1):
-                tree.insert("", "end", values=(i, fmt_ts(s), fmt_ts(e), f"{e - s:.0f}초", 1, ""))
+                tree.insert("", "end", values=(i, fmt_ts(s), fmt_ts(e), f"{e - s:.0f}초", 1, "", ""))
             status_var.set(f"라운드 {len(rounds)}개 감지 — 목록 확인 후 [클립 자르기]")
         cut_btn.config(state="normal" if state["intervals"] else "disabled")
 
@@ -143,12 +150,13 @@ def main():
         def worker():
             try:
                 rounds, duration = cut_games.detect_rounds(video, 0.7, progress=progress)
-                if rounds:
-                    games, _flags = cut_games.group_games_smart(
+                games, game_starts, names = [], [], []
+                if rounds and mode == "game":
+                    games, _flags, game_starts = cut_games.group_games_smart(
                         video, rounds, gap, progress=lambda m: msg_q.put(("status", m)))
-                else:
-                    games = []
-                msg_q.put(("analyzed", (mode, rounds, games, duration)))
+                    names = cut_games.extract_game_names(
+                        video, games, progress=lambda m: msg_q.put(("status", m)))
+                msg_q.put(("analyzed", (mode, rounds, games, duration, game_starts, names)))
                 if not rounds:
                     msg_q.put(("status", "라운드를 찾지 못했습니다 — HUD 좌표(hud_config.json) 보정이 필요할 수 있어요"))
             except Exception as e:
@@ -166,7 +174,8 @@ def main():
 
         def worker():
             try:
-                outs = detect.cut_clips(video, state["intervals"], state["duration"], label=state["label"])
+                outs = detect.cut_clips(video, state["intervals"], state["duration"],
+                                        label=state["label"], suffixes=state.get("suffixes"))
                 msg_q.put(("cut_done", len(outs)))
             except Exception as e:
                 msg_q.put(("error", str(e)))

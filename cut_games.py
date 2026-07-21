@@ -15,9 +15,13 @@
     없으면                     → HUD 잠정 방식 (detect_hud.py 방식)
 """
 
+import difflib
+import glob
 import json
 import os
+import subprocess
 import sys
+import tempfile
 
 import cv2
 
@@ -35,11 +39,125 @@ ROUND1_DIGIT_MIN = 0.50
 DIGIT_X_FRAC = 0.77          # round1.png에서 숫자가 시작되는 가로 위치(비율)
 
 
+# 로딩(VS) 화면 템플릿 — 선택사항. 사용자가 실녹화에서 templates/loading*.png 를 만들면
+# 게임 시작 신호로 함께 사용되고, 감지 시 클립이 로딩 화면부터 시작된다.
+LOADING_MIN = 0.70
+
+# 캐릭터 이름 OCR (tesseract 필요 — 없으면 이름 없이 동작)
+ROSTER = ["JIN", "KAZUYA", "JUN", "PAUL", "LAW", "KING", "LARS", "JACK-8", "ASUKA",
+          "DEVIL JIN", "YOSHIMITSU", "NINA", "HWOARANG", "XIAOYU", "CLAUDIO", "AZUCENA",
+          "RAVEN", "LEO", "STEVE", "KUMA", "PANDA", "LEE", "ALISA", "ZAFINA", "DRAGUNOV",
+          "FENG", "LILI", "LEROY", "SHAHEEN", "BRYAN", "REINA", "VICTOR", "EDDY", "LIDIA",
+          "HEIHACHI", "CLIVE", "ANNA", "FAHKUMRAM", "ARMOR KING", "MIHARU"]
+# HUD 버전에 따라 이름 위치가 다름: [모서리(온라인/리플레이), 바 아래 명판(오프라인)]
+NAME_REGIONS = {
+    "left":  [[0.010, 0.065, 0.130, 0.115], [0.030, 0.100, 0.170, 0.140]],
+    "right": [[0.870, 0.065, 0.990, 0.115], [0.830, 0.100, 0.970, 0.140]],
+}
+
+
 def load_round1_template():
     path = os.path.join(detect.TPL_DIR, "round1.png")
     if not os.path.exists(path):
         return None
     return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+
+
+def load_loading_templates():
+    tpls = []
+    for path in sorted(glob.glob(os.path.join(detect.TPL_DIR, "loading*.png"))):
+        t = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        if t is not None:
+            tpls.append(t)
+    return tpls
+
+
+def _tesseract_ok():
+    try:
+        subprocess.run(["tesseract", "--version"], capture_output=True, timeout=10)
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _ocr_texts(crop_bgr):
+    """크롭 이미지를 확대해 (이진화/원본) × (줄/단어 모드) 조합으로 OCR — 텍스트 후보들 반환."""
+    up = cv2.resize(crop_bgr, None, fx=5, fy=5, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
+    _, bw = cv2.threshold(gray, 165, 255, cv2.THRESH_BINARY_INV)
+    texts = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, variant in enumerate((bw, gray)):
+            p = os.path.join(td, f"n{i}.png")
+            cv2.imwrite(p, variant)
+            for psm in ("7", "8"):
+                r = subprocess.run(["tesseract", p, "stdout", "--psm", psm, "-c",
+                                    "tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ-8 "],
+                                   capture_output=True, text=True)
+                texts.append(r.stdout.strip().upper())
+    return texts
+
+
+def _roster_scores(texts):
+    """OCR 후보들 → {캐릭터명: 점수}. 부분일치는 3점, 퍼지매칭은 1점씩 누적.
+    한 텍스트가 애매하게 읽혀도('NN'→ANNA) 여러 변형의 표('INN'→JIN×2)가 정답을 이기게 함."""
+    scores = {}
+    for t in texts:
+        t = t.strip()
+        if len(t) < 2:
+            continue
+        hit = None
+        for name in ROSTER:                      # 정확/부분 일치 우선
+            if name in t:
+                hit, w = name, 3
+                break
+        if hit is None:
+            # 짧은 조각일수록 높은 유사도 요구: 'IN'→JIN(0.8) 통과, 'NN'→NINA(0.667) 차단
+            cutoff = 0.8 if len(t) < 3 else 0.62
+            m = difflib.get_close_matches(t, ROSTER, n=1, cutoff=cutoff)
+            if m:
+                hit, w = m[0], 1
+        if hit:
+            scores[hit] = scores.get(hit, 0) + w
+    return scores
+
+
+def extract_game_names(video, games, progress=None):
+    """게임별 (왼쪽 캐릭터, 오른쪽 캐릭터) 추출. 실패한 쪽은 None."""
+    if not _tesseract_ok():
+        print("[i] tesseract가 없어 캐릭터 이름 추출은 건너뜁니다.")
+        return [(None, None)] * len(games)
+
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    results = []
+    for gi, g in enumerate(games):
+        if progress:
+            progress(f"캐릭터 이름 인식 중... 게임 {gi + 1}/{len(games)}")
+        # 라운드 중반쪽 프레임 3개 샘플 (인트로·연출 프레임 회피, 1라운드 게임도 서로 다른 시각)
+        r0, rmid, rlast = g[0], g[len(g) // 2], g[-1]
+        sample_ts = [min(r0[0] + 3.0, (r0[0] + r0[1]) / 2),
+                     min(rmid[0] + 6.0, (rmid[0] + rmid[1]) / 2),
+                     min(rlast[0] + 9.0, (rlast[0] + rlast[1]) / 2)]
+        scores = {"left": {}, "right": {}}
+        for t in dict.fromkeys(sample_ts):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            for side, rects in NAME_REGIONS.items():
+                texts = []
+                for rect in rects:
+                    h, w = frame.shape[:2]
+                    x1, y1, x2, y2 = rect
+                    texts += _ocr_texts(frame[int(y1*h):int(y2*h), int(x1*w):int(x2*w)])
+                for name, sc in _roster_scores(texts).items():
+                    scores[side][name] = scores[side].get(name, 0) + sc
+        def top(d):
+            return max(d, key=d.get) if d else None
+        results.append((top(scores["left"]), top(scores["right"])))
+    cap.release()
+    return results
 
 
 def is_round1_frame(gray480, tpl):
@@ -60,28 +178,57 @@ def is_round1_frame(gray480, tpl):
     return dscore >= ROUND1_DIGIT_MIN
 
 
-def find_round1_starts(video, rounds, tpl, progress=None):
-    """각 라운드 시작 부근 프레임에서 ROUND 1 로고 여부 → 라운드별 True/False 목록."""
+def find_game_starts(video, rounds, progress=None):
+    """각 라운드가 게임의 첫 라운드인지 판정.
+
+    신호: ①ROUND 1 로고(시작 ±1~2.5초), ②로딩 화면 템플릿(시작 전 1~8초, 있을 때만).
+    반환: (라운드별 True/False, 라운드별 클립 시작 재정의(로딩 감지 시각) 또는 None)"""
     flags = [False] * len(rounds)
-    if tpl is None or not rounds:
-        return flags
+    overrides = [None] * len(rounds)
+    r1_tpl = load_round1_template()
+    loading_tpls = load_loading_templates()
+    if (r1_tpl is None and not loading_tpls) or not rounds:
+        return flags, overrides
+
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
+
+    def gray_at(t):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(max(0.0, t) * fps))
+        ok, frame = cap.read()
+        if not ok:
+            return None
+        return detect.norm480(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+
     for i, (start, _end) in enumerate(rounds):
         if progress:
             progress(f"게임 경계 확인 중... 라운드 {i + 1}/{len(rounds)}")
-        for dt in (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5):
-            t = max(0.0, start + dt)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-            ok, frame = cap.read()
-            if not ok:
-                continue
-            gray = detect.norm480(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-            if is_round1_frame(gray, tpl):
-                flags[i] = True
-                break
+        if r1_tpl is not None:
+            for dt in (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5):
+                g = gray_at(start + dt)
+                if g is not None and is_round1_frame(g, r1_tpl):
+                    flags[i] = True
+                    break
+        if loading_tpls:
+            prev_end = rounds[i - 1][1] if i > 0 else 0.0
+            for dt in range(8, 0, -1):                   # 시작 전 8~1초 (이전 라운드와 겹치지 않게)
+                t = start - dt
+                if t <= prev_end:
+                    continue
+                g = gray_at(t)
+                if g is None:
+                    continue
+                for lt in loading_tpls:
+                    if (g.shape[0] >= lt.shape[0] and g.shape[1] >= lt.shape[1] and
+                            cv2.minMaxLoc(cv2.matchTemplate(g, lt, cv2.TM_CCOEFF_NORMED))[1] >= LOADING_MIN):
+                        flags[i] = True
+                        if overrides[i] is None:
+                            overrides[i] = t             # 클립을 로딩 화면부터 시작
+                        break
+                if overrides[i] is not None:
+                    break
     cap.release()
-    return flags
+    return flags, overrides
 
 
 def detect_rounds(video, threshold, progress=None):
@@ -112,10 +259,15 @@ def group_games(rounds, gap, round1_flags=None):
 
 
 def group_games_smart(video, rounds, gap, progress=None):
-    """ROUND 1 로고 감지 + 간격 규칙을 결합한 게임 묶기. (games, round1_flags) 반환."""
-    tpl = load_round1_template()
-    flags = find_round1_starts(video, rounds, tpl, progress=progress)
-    return group_games(rounds, gap, flags), flags
+    """로고/로딩 감지 + 간격 규칙을 결합한 게임 묶기. (games, flags, 게임별 시작재정의) 반환."""
+    flags, overrides = find_game_starts(video, rounds, progress=progress)
+    games = group_games(rounds, gap, flags)
+    game_starts = []
+    idx = 0
+    for g in games:
+        game_starts.append(overrides[idx])               # 첫 라운드의 로딩 시각(없으면 None)
+        idx += len(g)
+    return games, flags, game_starts
 
 
 def main():
@@ -136,19 +288,24 @@ def main():
         print("라운드를 찾지 못했습니다. (HUD 방식이면 detect_hud.py --debug 로 좌표 확인)")
         return
 
-    games, flags = group_games_smart(video, rounds, gap,
-                                     progress=lambda m: print(f"  {m}", end="\r"))
-    n_logo = sum(flags)
+    games, flags, game_starts = group_games_smart(video, rounds, gap,
+                                                  progress=lambda m: print(f"  {m}", end="\r"))
+    names = extract_game_names(video, games, progress=lambda m: print(f"  {m}", end="\r"))
+
     print(f"\n라운드 {len(rounds)}개 → 게임 {len(games)}개 "
-          f"(ROUND1 로고 감지 {n_logo}개, 보조 간격 {gap:.0f}초):")
-    intervals = []
+          f"(게임시작 신호 감지 {sum(flags)}개, 보조 간격 {gap:.0f}초):")
+    intervals, labels = [], []
     for i, g in enumerate(games, 1):
-        s, e = g[0][0], g[-1][1]
+        s = game_starts[i - 1] if game_starts[i - 1] is not None else g[0][0]
+        e = g[-1][1]
         intervals.append((s, e))
+        cl, cr = names[i - 1]
+        vs = f"  {cl or '?'} vs {cr or '?'}" if (cl or cr) else ""
+        labels.append(f"{cl}_vs_{cr}" if cl and cr else None)
         mark = ""
         if len(g) >= 6:
             mark = "  ⚠ 라운드가 너무 많음 — 게임 여러 판이 붙었을 수 있음"
-        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드){mark}")
+        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드){vs}{mark}")
 
     # 묶음 품질 자가진단 — 예상 게임 수와 다르면 gap 조정 힌트
     many = sum(1 for g in games if len(g) >= 6)
@@ -164,14 +321,15 @@ def main():
     with open(report, "w", encoding="utf-8") as f:
         json.dump({"video": video, "gap": gap,
                    "games": [{"no": i, "start": s, "end": e,
+                              "char_left": names[i - 1][0], "char_right": names[i - 1][1],
                               "rounds": [{"start": rs, "end": re_} for rs, re_ in g]}
                              for i, ((s, e), g) in enumerate(zip(intervals, games), 1)]},
-                  f, indent=2)
+                  f, ensure_ascii=False, indent=2)
     print(f"게임 목록 저장: {report}")
 
     if "--no-cut" not in sys.argv:
         print("\n클립 잘라내는 중...")
-        detect.cut_clips(video, intervals, duration, label="game")
+        detect.cut_clips(video, intervals, duration, label="game", suffixes=labels)
         print(f"완료 → {detect.CLIP_DIR}")
 
 
