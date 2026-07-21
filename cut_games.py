@@ -70,24 +70,26 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 
 def load_config():
-    """config.json — my_nickname(내 철권 닉네임), my_characters(내 주캐릭터 영문명 목록)."""
+    """config.json — my_characters(내가 쓰는 캐릭터 목록, 주 판별 수단),
+    my_nickname/my_user_id(선택 옵션 — 미러전 등 캐릭터로 판별 안 될 때 보조)."""
     if os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH, encoding="utf-8") as f:
             return json.load(f)
-    return {"my_nickname": "", "my_characters": []}
+    return {"my_characters": [], "my_nickname": "", "my_user_id": ""}
 
 
-def _nick_score(texts, nickname):
-    """OCR 텍스트들에서 닉네임과의 최고 유사도 (부분포함=1.0)."""
+def _identity_score(texts, identities):
+    """OCR 텍스트들에서 닉네임/ID 후보들과의 최고 유사도 (부분포함=1.0)."""
     best = 0.0
     for t in texts:
         t = t.strip().upper()
         if not t:
             continue
-        if nickname in t:
-            return 1.0
-        for token in t.split():
-            best = max(best, difflib.SequenceMatcher(None, nickname, token).ratio())
+        for ident in identities:
+            if ident in t:
+                return 1.0
+            for token in t.split():
+                best = max(best, difflib.SequenceMatcher(None, ident, token).ratio())
     return best
 
 
@@ -186,15 +188,16 @@ def _roster_scores(texts):
 def extract_game_names(video, games, progress=None):
     """게임별 (왼쪽 캐릭터, 오른쪽 캐릭터, 내쪽 'left'/'right'/None) 추출.
 
-    내쪽 판별: config.json의 my_nickname을 화면 닉네임 OCR과 대조(주 방법),
-    실패 시 my_characters(주캐릭터 목록)와 캐릭터명 대조(폴백)."""
+    내쪽 판별: ①my_characters(내가 쓰는 캐릭터 목록)와 캐릭터명 대조 — 주 판별 수단.
+    ②(옵션) my_nickname/my_user_id를 화면 플레이어 표시 OCR과 대조 — 미러전 등 보조."""
     if not _tesseract_ok():
         print("[i] tesseract가 없어 캐릭터 이름 추출은 건너뜁니다.")
         return [(None, None, None)] * len(games)
 
     cfg = load_config()
-    nickname = cfg.get("my_nickname", "").strip().upper()
     my_chars = {c.strip().upper() for c in cfg.get("my_characters", []) if c.strip()}
+    identities = [s.strip().upper() for s in (cfg.get("my_nickname", ""), cfg.get("my_user_id", ""))
+                  if s and s.strip()]
 
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
@@ -225,25 +228,25 @@ def extract_game_names(video, games, progress=None):
             for side in ("left", "right"):
                 for name, sc in _roster_scores(region_texts(NAME_REGIONS[side])).items():
                     scores[side][name] = scores[side].get(name, 0) + sc
-                if nickname:
+                if identities:
                     nick_scores[side] = max(nick_scores[side],
-                                            _nick_score(region_texts(NICK_REGIONS[side]), nickname))
+                                            _identity_score(region_texts(NICK_REGIONS[side]), identities))
 
         def top(d):
             return max(d, key=d.get) if d else None
         cl, cr = top(scores["left"]), top(scores["right"])
 
-        # 내쪽 판별: ①닉네임 매칭 (확실히 한쪽만 높을 때) ②주캐릭터 폴백
+        # 내쪽 판별: ①사용한 캐릭터(주 수단) ②플레이어네임/ID 옵션(미러전 등 보조)
         my_side = None
-        if nickname and max(nick_scores.values()) >= 0.75:
+        if my_chars and cl and cr and cl != cr:
+            l_mine, r_mine = cl.upper() in my_chars, cr.upper() in my_chars
+            if l_mine != r_mine:
+                my_side = "left" if l_mine else "right"
+        if my_side is None and identities and max(nick_scores.values()) >= 0.75:
             if nick_scores["left"] >= nick_scores["right"] + 0.15:
                 my_side = "left"
             elif nick_scores["right"] >= nick_scores["left"] + 0.15:
                 my_side = "right"
-        if my_side is None and my_chars and cl and cr and cl != cr:
-            l_mine, r_mine = cl.upper() in my_chars, cr.upper() in my_chars
-            if l_mine != r_mine:
-                my_side = "left" if l_mine else "right"
         results.append((cl, cr, my_side))
     cap.release()
     return results

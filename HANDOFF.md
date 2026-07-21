@@ -32,9 +32,9 @@ python gui.py        # GUI 실행
    - **게임 진행 순서: 로딩화면 → 양쪽 캐릭터 인트로 연출 → ROUND 1 표시 + 라운드 시작**
 3. **점등 LED는 교차 검증 수단으로 쓸 것** (단독 신호가 아니라 다른 신호와 조합).
 4. **캐릭터 이름 추출 + 내 쪽 판별**: 파일명에 내 캐릭터/상대 캐릭터가 반영되어야 함 → 구현됨.
-   config.json에 my_nickname(닉네임 OCR 대조, 주 방법)과 my_characters(폴백)를 넣으면
+   **판별 우선순위(사용자 지시): ①사용한 캐릭터(my_characters)가 주 수단, ②플레이어네임/사용자ID(my_nickname/my_user_id)는 선택 옵션**(미러전 등 보조).
    클립명이 내 캐릭터 우선으로 저장됨: `game01_KAZUYA_vs_JIN.mp4`, 화면 표시 "KAZUYA(나) vs JIN".
-   **다른 PC에서는 config.json에 사용자 닉네임부터 채울 것.** 한글 닉네임은 미지원(eng OCR).
+   **다른 PC에서는 config.json에 my_characters부터 채울 것.** 한글 닉네임은 미지원(eng OCR).
 5. GUI 선호 (이 사용자의 모든 프로젝트가 무인자=GUI / 인자=콘솔 패턴).
 
 ## 4. 감지 아키텍처 (왜 이 방식인지 — 시행착오 포함)
@@ -75,7 +75,7 @@ python gui.py        # GUI 실행
 3. 어긋나면: `detect_hud.py 녹화.mp4 --no-cut --debug` → debug/ 프레임 보고 hud_config.json 좌표 보정.
 4. 로딩(VS) 화면 프레임 찾아 `make_template.py`로 templates/loading1.png 생성 → 클립에 로딩+인트로 포함되는지 확인.
 5. round1.png를 본인 영상 크롭으로 교체하면 매칭 점수 여유 상승.
-6. config.json에 사용자 실제 닉네임 입력 → 내쪽 판별 동작 확인 (구현 완료 상태, 실닉네임 미입력).
+6. config.json에 사용자의 my_characters(주캐릭터 목록) 입력 → 내쪽 판별 동작 확인 (구현 완료, 실사용 값 미입력. 닉네임/ID는 선택).
 7. (기능 확장) FIGHT/K.O. 템플릿 만들어 detect.py 정밀 라운드 모드 활성화.
 8. (기능 확장) 승패 판정(마지막 라운드 점등 3개 도달 쪽) → 전적 통계 자동화.
 
