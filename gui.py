@@ -143,7 +143,11 @@ def main():
         def worker():
             try:
                 rounds, duration = cut_games.detect_rounds(video, 0.7, progress=progress)
-                games = cut_games.group_games(rounds, gap) if rounds else []
+                if rounds:
+                    games, _flags = cut_games.group_games_smart(
+                        video, rounds, gap, progress=lambda m: msg_q.put(("status", m)))
+                else:
+                    games = []
                 msg_q.put(("analyzed", (mode, rounds, games, duration)))
                 if not rounds:
                     msg_q.put(("status", "라운드를 찾지 못했습니다 — HUD 좌표(hud_config.json) 보정이 필요할 수 있어요"))

@@ -19,11 +19,69 @@ import json
 import os
 import sys
 
+import cv2
+
 import detect
 import detect_hud
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_GAP = 35.0    # 라운드 간격(10~15초)과 게임 간격(30초+) 사이의 잠정값 — 실영상으로 튜닝
+DEFAULT_GAP = 35.0    # 라운드 간격(10~15초)과 게임 간격(30초+) 사이의 잠정값 — 로고 감지의 보조 수단
+
+# "ROUND 1" 로고 감지 (게임의 첫 라운드 판별 — 유튜브 실측 기반, 2026-07-21)
+# 1단계: 로고 전체 매칭 ≥ FULL_MIN (ROUND 2/3도 0.6대까지 올라옴)
+# 2단계: 템플릿 오른쪽 숫자 '1' 부분만 재검증 ≥ DIGIT_MIN (ROUND 3은 0.115로 확실히 떨어짐)
+ROUND1_FULL_MIN = 0.55
+ROUND1_DIGIT_MIN = 0.50
+DIGIT_X_FRAC = 0.77          # round1.png에서 숫자가 시작되는 가로 위치(비율)
+
+
+def load_round1_template():
+    path = os.path.join(detect.TPL_DIR, "round1.png")
+    if not os.path.exists(path):
+        return None
+    return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+
+
+def is_round1_frame(gray480, tpl):
+    """정규화된 프레임에서 ROUND 1 로고 2단계 검증."""
+    th, tw = tpl.shape
+    if gray480.shape[0] < th or gray480.shape[1] < tw:
+        return False
+    res = cv2.matchTemplate(gray480, tpl, cv2.TM_CCOEFF_NORMED)
+    _, full, _, (x, y) = cv2.minMaxLoc(res)
+    if full < ROUND1_FULL_MIN:
+        return False
+    d0 = int(tw * DIGIT_X_FRAC)
+    digit_tpl = tpl[:, d0:]
+    patch = gray480[y:y + th, x + d0:x + tw]
+    if patch.shape != digit_tpl.shape:
+        return False
+    dscore = cv2.minMaxLoc(cv2.matchTemplate(patch, digit_tpl, cv2.TM_CCOEFF_NORMED))[1]
+    return dscore >= ROUND1_DIGIT_MIN
+
+
+def find_round1_starts(video, rounds, tpl, progress=None):
+    """각 라운드 시작 부근 프레임에서 ROUND 1 로고 여부 → 라운드별 True/False 목록."""
+    flags = [False] * len(rounds)
+    if tpl is None or not rounds:
+        return flags
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    for i, (start, _end) in enumerate(rounds):
+        if progress:
+            progress(f"게임 경계 확인 중... 라운드 {i + 1}/{len(rounds)}")
+        for dt in (-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5):
+            t = max(0.0, start + dt)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            gray = detect.norm480(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+            if is_round1_frame(gray, tpl):
+                flags[i] = True
+                break
+    cap.release()
+    return flags
 
 
 def detect_rounds(video, threshold, progress=None):
@@ -38,15 +96,26 @@ def detect_rounds(video, threshold, progress=None):
     return detect_hud.scan(video, cfg, progress=progress)
 
 
-def group_games(rounds, gap):
-    """라운드 목록 → 게임 목록. 각 게임은 라운드 (시작,끝) 리스트."""
+def group_games(rounds, gap, round1_flags=None):
+    """라운드 목록 → 게임 목록. 각 게임은 라운드 (시작,끝) 리스트.
+
+    새 게임 판정: ROUND 1 로고가 감지된 라운드(round1_flags) 또는 이전 라운드와의
+    간격이 gap 초과. 로고 감지가 안 되는 상황(템플릿 없음)에서는 간격만으로 동작."""
     games = []
-    for r in rounds:
-        if games and r[0] - games[-1][-1][1] <= gap:
+    for i, r in enumerate(rounds):
+        is_round1 = bool(round1_flags[i]) if round1_flags else False
+        if games and not is_round1 and r[0] - games[-1][-1][1] <= gap:
             games[-1].append(r)
         else:
             games.append([r])
     return games
+
+
+def group_games_smart(video, rounds, gap, progress=None):
+    """ROUND 1 로고 감지 + 간격 규칙을 결합한 게임 묶기. (games, round1_flags) 반환."""
+    tpl = load_round1_template()
+    flags = find_round1_starts(video, rounds, tpl, progress=progress)
+    return group_games(rounds, gap, flags), flags
 
 
 def main():
@@ -67,8 +136,11 @@ def main():
         print("라운드를 찾지 못했습니다. (HUD 방식이면 detect_hud.py --debug 로 좌표 확인)")
         return
 
-    games = group_games(rounds, gap)
-    print(f"\n라운드 {len(rounds)}개 → 게임 {len(games)}개 (구분 간격 {gap:.0f}초):")
+    games, flags = group_games_smart(video, rounds, gap,
+                                     progress=lambda m: print(f"  {m}", end="\r"))
+    n_logo = sum(flags)
+    print(f"\n라운드 {len(rounds)}개 → 게임 {len(games)}개 "
+          f"(ROUND1 로고 감지 {n_logo}개, 보조 간격 {gap:.0f}초):")
     intervals = []
     for i, g in enumerate(games, 1):
         s, e = g[0][0], g[-1][1]

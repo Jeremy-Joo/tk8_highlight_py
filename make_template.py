@@ -31,6 +31,9 @@ def main():
         print(f"[!] 이미지를 열 수 없습니다: {image_path}")
         sys.exit(1)
 
+    from detect import norm480
+    img = norm480(img)     # 높이 480 기준으로 정규화 — detect.py 매칭과 같은 스케일
+
     print("문구 부분을 마우스로 드래그한 뒤 Enter를 누르세요 (취소: c)")
     x, y, w, h = cv2.selectROI("템플릿 영역 선택 (드래그 후 Enter)", img, showCrosshair=True)
     cv2.destroyAllWindows()

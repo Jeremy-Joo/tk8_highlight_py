@@ -39,6 +39,14 @@ def ffmpeg_exe():
         return "ffmpeg"                              # 시스템 ffmpeg 폴백
 
 
+def norm480(img):
+    """높이 480 기준으로 정규화 — 템플릿과 대상 영상의 해상도가 달라도 매칭되게 함."""
+    h, w = img.shape[:2]
+    if h == 480:
+        return img
+    return cv2.resize(img, (int(w * 480 / h), 480))
+
+
 def load_templates():
     starts, ends = [], []
     for path in sorted(glob.glob(os.path.join(TPL_DIR, "*.png"))):
@@ -70,7 +78,7 @@ def scan_video(video, starts, ends, threshold, progress=None):
         ok, frame = cap.read()
         if not ok:
             break
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = norm480(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
         sec = idx / fps
 
         for kind, tpls in (("start", starts), ("end", ends)):
