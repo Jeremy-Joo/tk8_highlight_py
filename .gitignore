@@ -1,0 +1,6 @@
+frames/
+clips/
+rounds.json
+*.mp4
+*.mkv
+__pycache__/
