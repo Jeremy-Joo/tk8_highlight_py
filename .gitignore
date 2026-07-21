@@ -4,3 +4,4 @@ rounds.json
 *.mp4
 *.mkv
 __pycache__/
+debug/
