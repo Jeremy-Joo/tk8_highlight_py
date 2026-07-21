@@ -152,7 +152,7 @@ def main():
                 rounds, duration = cut_games.detect_rounds(video, 0.7, progress=progress)
                 games, game_starts, names = [], [], []
                 if rounds and mode == "game":
-                    games, _flags, game_starts = cut_games.group_games_smart(
+                    games, _flags, game_starts, _signals = cut_games.group_games_smart(
                         video, rounds, gap, progress=lambda m: msg_q.put(("status", m)))
                     names = cut_games.extract_game_names(
                         video, games, progress=lambda m: msg_q.put(("status", m)))

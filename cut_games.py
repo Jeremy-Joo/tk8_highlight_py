@@ -43,6 +43,13 @@ DIGIT_X_FRAC = 0.77          # round1.png에서 숫자가 시작되는 가로 �
 # 게임 시작 신호로 함께 사용되고, 감지 시 클립이 로딩 화면부터 시작된다.
 LOADING_MIN = 0.70
 
+# 라운드 점등(동그라미 LED) 교차 검증 — '소등 원' 템플릿(templates/pip_unlit.png) 매칭.
+# 발광 감지는 배경색 간섭으로 실패했지만, 소등 원은 생김새가 일정해서 안정적으로 검출됨.
+# 양쪽 모두 소등 3개 = 아무도 라운드를 못 딴 상태 = 게임 첫 라운드 (실측 12/13, 오검출 0).
+PIP_STRIP_L = [0.350, 0.022, 0.450, 0.068]
+PIP_STRIP_R = [0.550, 0.022, 0.650, 0.068]
+PIP_UNLIT_MIN = 0.60
+
 # 캐릭터 이름 OCR (tesseract 필요 — 없으면 이름 없이 동작)
 ROSTER = ["JIN", "KAZUYA", "JUN", "PAUL", "LAW", "KING", "LARS", "JACK-8", "ASUKA",
           "DEVIL JIN", "YOSHIMITSU", "NINA", "HWOARANG", "XIAOYU", "CLAUDIO", "AZUCENA",
@@ -70,6 +77,32 @@ def load_loading_templates():
         if t is not None:
             tpls.append(t)
     return tpls
+
+
+def load_pip_template():
+    path = os.path.join(detect.TPL_DIR, "pip_unlit.png")
+    if not os.path.exists(path):
+        return None
+    return cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+
+
+def unlit_count(gray480, rect, tpl):
+    """스트립에서 소등 원 개수(0~3) — 소등 템플릿 피크 카운트(NMS)."""
+    hh, ww = gray480.shape[:2]
+    x1, y1, x2, y2 = rect
+    strip = gray480[int(y1 * hh):int(y2 * hh), int(x1 * ww):int(x2 * ww)]
+    if strip.shape[0] < tpl.shape[0] or strip.shape[1] < tpl.shape[1]:
+        return 0
+    res = cv2.matchTemplate(strip, tpl, cv2.TM_CCOEFF_NORMED)
+    count = 0
+    for _ in range(4):
+        _, mx, _, (px, _py) = cv2.minMaxLoc(res)
+        if mx < PIP_UNLIT_MIN:
+            break
+        count += 1
+        x0 = max(0, px - tpl.shape[1] * 2 // 3)
+        res[:, x0:px + tpl.shape[1] * 2 // 3] = -1
+    return min(count, 3)
 
 
 def _tesseract_ok():
@@ -181,14 +214,17 @@ def is_round1_frame(gray480, tpl):
 def find_game_starts(video, rounds, progress=None):
     """각 라운드가 게임의 첫 라운드인지 판정.
 
-    신호: ①ROUND 1 로고(시작 ±1~2.5초), ②로딩 화면 템플릿(시작 전 1~8초, 있을 때만).
-    반환: (라운드별 True/False, 라운드별 클립 시작 재정의(로딩 감지 시각) 또는 None)"""
+    신호(OR 결합, 어느 하나면 게임 시작): ①ROUND 1 로고(시작 ±1~2.5초),
+    ②로딩 화면 템플릿(시작 전 1~8초, 있을 때만), ③라운드 점등 LED 양쪽 모두 소등 3개(시작 +2~3초).
+    반환: (라운드별 True/False, 클립 시작 재정의(로딩 시각) 또는 None, 라운드별 감지 신호 set)"""
     flags = [False] * len(rounds)
     overrides = [None] * len(rounds)
+    signals = [set() for _ in rounds]
     r1_tpl = load_round1_template()
     loading_tpls = load_loading_templates()
-    if (r1_tpl is None and not loading_tpls) or not rounds:
-        return flags, overrides
+    pip_tpl = load_pip_template()
+    if (r1_tpl is None and not loading_tpls and pip_tpl is None) or not rounds:
+        return flags, overrides, signals
 
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
@@ -208,6 +244,17 @@ def find_game_starts(video, rounds, progress=None):
                 g = gray_at(start + dt)
                 if g is not None and is_round1_frame(g, r1_tpl):
                     flags[i] = True
+                    signals[i].add("로고")
+                    break
+        if pip_tpl is not None:
+            for dt in (2.0, 3.0, 4.0, 5.0):      # 점등 UI는 라운드 시작 후 페이드인 (로고 연출 중엔 없음)
+                g = gray_at(start + dt)
+                if g is None:
+                    continue
+                if (unlit_count(g, PIP_STRIP_L, pip_tpl) == 3
+                        and unlit_count(g, PIP_STRIP_R, pip_tpl) == 3):
+                    flags[i] = True
+                    signals[i].add("점등0")
                     break
         if loading_tpls:
             prev_end = rounds[i - 1][1] if i > 0 else 0.0
@@ -222,13 +269,14 @@ def find_game_starts(video, rounds, progress=None):
                     if (g.shape[0] >= lt.shape[0] and g.shape[1] >= lt.shape[1] and
                             cv2.minMaxLoc(cv2.matchTemplate(g, lt, cv2.TM_CCOEFF_NORMED))[1] >= LOADING_MIN):
                         flags[i] = True
+                        signals[i].add("로딩")
                         if overrides[i] is None:
                             overrides[i] = t             # 클립을 로딩 화면부터 시작
                         break
                 if overrides[i] is not None:
                     break
     cap.release()
-    return flags, overrides
+    return flags, overrides, signals
 
 
 def detect_rounds(video, threshold, progress=None):
@@ -259,15 +307,17 @@ def group_games(rounds, gap, round1_flags=None):
 
 
 def group_games_smart(video, rounds, gap, progress=None):
-    """로고/로딩 감지 + 간격 규칙을 결합한 게임 묶기. (games, flags, 게임별 시작재정의) 반환."""
-    flags, overrides = find_game_starts(video, rounds, progress=progress)
+    """로고/점등/로딩 감지 + 간격 규칙을 결합한 게임 묶기.
+    (games, flags, 게임별 시작재정의, 게임별 감지신호 문자열) 반환."""
+    flags, overrides, signals = find_game_starts(video, rounds, progress=progress)
     games = group_games(rounds, gap, flags)
-    game_starts = []
+    game_starts, game_signals = [], []
     idx = 0
     for g in games:
         game_starts.append(overrides[idx])               # 첫 라운드의 로딩 시각(없으면 None)
+        game_signals.append("+".join(sorted(signals[idx])) if signals[idx] else "간격")
         idx += len(g)
-    return games, flags, game_starts
+    return games, flags, game_starts, game_signals
 
 
 def main():
@@ -288,8 +338,8 @@ def main():
         print("라운드를 찾지 못했습니다. (HUD 방식이면 detect_hud.py --debug 로 좌표 확인)")
         return
 
-    games, flags, game_starts = group_games_smart(video, rounds, gap,
-                                                  progress=lambda m: print(f"  {m}", end="\r"))
+    games, flags, game_starts, game_signals = group_games_smart(
+        video, rounds, gap, progress=lambda m: print(f"  {m}", end="\r"))
     names = extract_game_names(video, games, progress=lambda m: print(f"  {m}", end="\r"))
 
     print(f"\n라운드 {len(rounds)}개 → 게임 {len(games)}개 "
@@ -305,7 +355,8 @@ def main():
         mark = ""
         if len(g) >= 6:
             mark = "  ⚠ 라운드가 너무 많음 — 게임 여러 판이 붙었을 수 있음"
-        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드){vs}{mark}")
+        print(f"  게임 {i}: {detect.fmt_ts(s)} ~ {detect.fmt_ts(e)}  ({e - s:.1f}초, {len(g)}라운드)"
+              f"  [{game_signals[i - 1]}]{vs}{mark}")
 
     # 묶음 품질 자가진단 — 예상 게임 수와 다르면 gap 조정 힌트
     many = sum(1 for g in games if len(g) >= 6)
