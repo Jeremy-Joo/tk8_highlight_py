@@ -119,9 +119,16 @@ def main():
                 s = game_starts[i - 1] if game_starts and game_starts[i - 1] is not None else g[0][0]
                 e = g[-1][1]
                 intervals.append((s, e))
-                cl, cr = names[i - 1] if names else (None, None)
-                chars = f"{cl or '?'} vs {cr or '?'}" if (cl or cr) else ""
-                suffixes.append(f"{cl}_vs_{cr}" if cl and cr else None)
+                cl, cr, my_side = names[i - 1] if names else (None, None, None)
+                if my_side == "left":
+                    chars = f"{cl or '?'}(나) vs {cr or '?'}"
+                    suffixes.append(f"{cl}_vs_{cr}" if cl and cr else None)
+                elif my_side == "right":
+                    chars = f"{cr or '?'}(나) vs {cl or '?'}"
+                    suffixes.append(f"{cr}_vs_{cl}" if cl and cr else None)
+                else:
+                    chars = f"{cl or '?'} vs {cr or '?'}" if (cl or cr) else ""
+                    suffixes.append(f"{cl}_vs_{cr}" if cl and cr else None)
                 note = "⚠ 게임 여러 판이 붙었을 수 있음 (간격을 낮춰보세요)" if len(g) >= 6 else ""
                 tree.insert("", "end", values=(i, fmt_ts(s), fmt_ts(e), f"{e - s:.0f}초", len(g), chars, note))
             state["intervals"], state["suffixes"] = intervals, suffixes

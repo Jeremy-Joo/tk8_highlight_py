@@ -1,0 +1,5 @@
+{
+  "_설명": "my_nickname: 내 철권 온라인 닉네임(화면 표시 그대로, 영문). my_characters: 내 주캐릭터 영문명 목록(닉네임 인식 실패 시 폴백). 예: \"my_nickname\": \"JERRY\", \"my_characters\": [\"LAW\", \"JIN\"]",
+  "my_nickname": "",
+  "my_characters": []
+}

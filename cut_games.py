@@ -61,6 +61,34 @@ NAME_REGIONS = {
     "left":  [[0.010, 0.065, 0.130, 0.115], [0.030, 0.100, 0.170, 0.140]],
     "right": [[0.870, 0.065, 0.990, 0.115], [0.830, 0.100, 0.970, 0.140]],
 }
+# 플레이어 닉네임 위치: [체력바 위 이름, 초상화 아래 태그(클랜명 포함 가능)]
+NICK_REGIONS = {
+    "left":  [[0.09, 0.022, 0.34, 0.062], [0.02, 0.108, 0.16, 0.138]],
+    "right": [[0.66, 0.022, 0.91, 0.062], [0.84, 0.108, 0.98, 0.138]],
+}
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+
+
+def load_config():
+    """config.json — my_nickname(내 철권 닉네임), my_characters(내 주캐릭터 영문명 목록)."""
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    return {"my_nickname": "", "my_characters": []}
+
+
+def _nick_score(texts, nickname):
+    """OCR 텍스트들에서 닉네임과의 최고 유사도 (부분포함=1.0)."""
+    best = 0.0
+    for t in texts:
+        t = t.strip().upper()
+        if not t:
+            continue
+        if nickname in t:
+            return 1.0
+        for token in t.split():
+            best = max(best, difflib.SequenceMatcher(None, nickname, token).ratio())
+    return best
 
 
 def load_round1_template():
@@ -156,10 +184,17 @@ def _roster_scores(texts):
 
 
 def extract_game_names(video, games, progress=None):
-    """게임별 (왼쪽 캐릭터, 오른쪽 캐릭터) 추출. 실패한 쪽은 None."""
+    """게임별 (왼쪽 캐릭터, 오른쪽 캐릭터, 내쪽 'left'/'right'/None) 추출.
+
+    내쪽 판별: config.json의 my_nickname을 화면 닉네임 OCR과 대조(주 방법),
+    실패 시 my_characters(주캐릭터 목록)와 캐릭터명 대조(폴백)."""
     if not _tesseract_ok():
         print("[i] tesseract가 없어 캐릭터 이름 추출은 건너뜁니다.")
-        return [(None, None)] * len(games)
+        return [(None, None, None)] * len(games)
+
+    cfg = load_config()
+    nickname = cfg.get("my_nickname", "").strip().upper()
+    my_chars = {c.strip().upper() for c in cfg.get("my_characters", []) if c.strip()}
 
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
@@ -173,22 +208,43 @@ def extract_game_names(video, games, progress=None):
                      min(rmid[0] + 6.0, (rmid[0] + rmid[1]) / 2),
                      min(rlast[0] + 9.0, (rlast[0] + rlast[1]) / 2)]
         scores = {"left": {}, "right": {}}
+        nick_scores = {"left": 0.0, "right": 0.0}
         for t in dict.fromkeys(sample_ts):
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
             ok, frame = cap.read()
             if not ok:
                 continue
-            for side, rects in NAME_REGIONS.items():
+            h, w = frame.shape[:2]
+
+            def region_texts(rects):
                 texts = []
-                for rect in rects:
-                    h, w = frame.shape[:2]
-                    x1, y1, x2, y2 = rect
+                for x1, y1, x2, y2 in rects:
                     texts += _ocr_texts(frame[int(y1*h):int(y2*h), int(x1*w):int(x2*w)])
-                for name, sc in _roster_scores(texts).items():
+                return texts
+
+            for side in ("left", "right"):
+                for name, sc in _roster_scores(region_texts(NAME_REGIONS[side])).items():
                     scores[side][name] = scores[side].get(name, 0) + sc
+                if nickname:
+                    nick_scores[side] = max(nick_scores[side],
+                                            _nick_score(region_texts(NICK_REGIONS[side]), nickname))
+
         def top(d):
             return max(d, key=d.get) if d else None
-        results.append((top(scores["left"]), top(scores["right"])))
+        cl, cr = top(scores["left"]), top(scores["right"])
+
+        # 내쪽 판별: ①닉네임 매칭 (확실히 한쪽만 높을 때) ②주캐릭터 폴백
+        my_side = None
+        if nickname and max(nick_scores.values()) >= 0.75:
+            if nick_scores["left"] >= nick_scores["right"] + 0.15:
+                my_side = "left"
+            elif nick_scores["right"] >= nick_scores["left"] + 0.15:
+                my_side = "right"
+        if my_side is None and my_chars and cl and cr and cl != cr:
+            l_mine, r_mine = cl.upper() in my_chars, cr.upper() in my_chars
+            if l_mine != r_mine:
+                my_side = "left" if l_mine else "right"
+        results.append((cl, cr, my_side))
     cap.release()
     return results
 
@@ -351,9 +407,18 @@ def main():
         s = game_starts[i - 1] if game_starts[i - 1] is not None else g[0][0]
         e = g[-1][1]
         intervals.append((s, e))
-        cl, cr = names[i - 1]
-        vs = f"  {cl or '?'} vs {cr or '?'}" if (cl or cr) else ""
-        labels.append(f"{cl}_vs_{cr}" if cl and cr else None)
+        cl, cr, my_side = names[i - 1]
+        if my_side == "left":
+            disp = f"{cl or '?'}(나) vs {cr or '?'}"
+            label = f"{cl}_vs_{cr}" if cl and cr else None       # 내 캐릭터를 앞에
+        elif my_side == "right":
+            disp = f"{cr or '?'}(나) vs {cl or '?'}"
+            label = f"{cr}_vs_{cl}" if cl and cr else None
+        else:
+            disp = f"{cl or '?'} vs {cr or '?'}"
+            label = f"{cl}_vs_{cr}" if cl and cr else None
+        vs = f"  {disp}" if (cl or cr) else ""
+        labels.append(label)
         mark = ""
         if len(g) >= 6:
             mark = "  ⚠ 라운드가 너무 많음 — 게임 여러 판이 붙었을 수 있음"
@@ -375,6 +440,7 @@ def main():
         json.dump({"video": video, "gap": gap,
                    "games": [{"no": i, "start": s, "end": e,
                               "char_left": names[i - 1][0], "char_right": names[i - 1][1],
+                              "my_side": names[i - 1][2],
                               "rounds": [{"start": rs, "end": re_} for rs, re_ in g]}
                              for i, ((s, e), g) in enumerate(zip(intervals, games), 1)]},
                   f, ensure_ascii=False, indent=2)
