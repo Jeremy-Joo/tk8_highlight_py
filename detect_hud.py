@@ -90,8 +90,9 @@ def draw_debug(frame, cfg, sec, in_round):
     cv2.imwrite(os.path.join(DEBUG_DIR, f"t{sec:07.1f}s.png"), out)
 
 
-def scan(video, cfg, debug=False):
-    """HUD 보임/안 보임 상태 전환으로 (시작, 끝) 구간 목록 반환."""
+def scan(video, cfg, debug=False, progress=None):
+    """HUD 보임/안 보임 상태 전환으로 (시작, 끝) 구간 목록 반환.
+    progress(현재초, 전체초, 감지수)를 주면 콘솔 출력 대신 콜백으로 보고."""
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
         raise SystemExit(f"[!] 영상을 열 수 없습니다: {video}")
@@ -130,9 +131,13 @@ def scan(video, cfg, debug=False):
             streak = 0
 
         if idx % (step * 60) == 0:
-            print(f"  스캔 중... {sec:6.1f}s / {duration:.1f}s  (라운드 {len(rounds)}개)", end="\r")
+            if progress:
+                progress(sec, duration, len(rounds))
+            else:
+                print(f"  스캔 중... {sec:6.1f}s / {duration:.1f}s  (라운드 {len(rounds)}개)", end="\r")
     cap.release()
-    print()
+    if not progress:
+        print()
 
     if start_sec is not None:                        # 영상이 라운드 중에 끝남
         rounds.append((start_sec, duration))

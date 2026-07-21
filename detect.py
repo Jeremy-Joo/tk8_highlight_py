@@ -53,8 +53,9 @@ def load_templates():
     return starts, ends
 
 
-def scan_video(video, starts, ends, threshold):
-    """영상을 훑으며 (시각, 종류) 이벤트 목록 반환. 종류는 'start'/'end'."""
+def scan_video(video, starts, ends, threshold, progress=None):
+    """영상을 훑으며 (시각, 종류) 이벤트 목록 반환. 종류는 'start'/'end'.
+    progress(현재초, 전체초, 감지수)를 주면 콘솔 출력 대신 콜백으로 보고."""
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
         raise SystemExit(f"[!] 영상을 열 수 없습니다: {video}")
@@ -82,9 +83,13 @@ def scan_video(video, starts, ends, threshold):
                     break
 
         if idx % (step * 60) == 0:
-            print(f"  스캔 중... {sec:6.1f}s / {duration:.1f}s  (이벤트 {len(events)}개)", end="\r")
+            if progress:
+                progress(sec, duration, len(events))
+            else:
+                print(f"  스캔 중... {sec:6.1f}s / {duration:.1f}s  (이벤트 {len(events)}개)", end="\r")
     cap.release()
-    print()
+    if not progress:
+        print()
 
     # 연속 감지를 하나의 이벤트로 묶기
     merged = []

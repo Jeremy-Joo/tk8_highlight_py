@@ -26,16 +26,16 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_GAP = 35.0    # 라운드 간격(10~15초)과 게임 간격(30초+) 사이의 잠정값 — 실영상으로 튜닝
 
 
-def detect_rounds(video, threshold):
+def detect_rounds(video, threshold, progress=None):
     """템플릿이 있으면 템플릿 방식, 없으면 HUD 방식으로 라운드 감지."""
     starts, ends = detect.load_templates()
     if starts:
         print(f"감지 방식: 템플릿 매칭 (시작 {len(starts)}개, 끝 {len(ends)}개, 임계값 {threshold})")
-        events, duration = detect.scan_video(video, starts, ends, threshold)
+        events, duration = detect.scan_video(video, starts, ends, threshold, progress=progress)
         return detect.pair_rounds(events, duration), duration
     print("감지 방식: HUD 잠정 (templates/ 에 템플릿이 없음)")
     cfg = detect_hud.load_hud_config()
-    return detect_hud.scan(video, cfg)
+    return detect_hud.scan(video, cfg, progress=progress)
 
 
 def group_games(rounds, gap):
