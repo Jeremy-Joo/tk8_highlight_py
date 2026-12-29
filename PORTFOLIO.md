@@ -6,6 +6,9 @@ startDate: 2026-07-21
 updatedDate: 2026-07-22
 featured: false
 publish: true
+links:
+  - text: GitHub
+    href: https://github.com/Jeremy-Joo/tk8_highlight_py
 ---
 
 한 시간 동안 스무 판을 녹화했다면 영상 하나를 넣어 파일 스무 개로 나누는 것이 목표인 프로그램입니다. 영상을 분석해 판마다 시작과 끝을 찾고 목록으로 보여 줍니다. 확인한 뒤 자르기를 누르면 화질을 바꾸지 않고 잘라 냅니다. 라운드 단위로 자를 수도 있습니다.
